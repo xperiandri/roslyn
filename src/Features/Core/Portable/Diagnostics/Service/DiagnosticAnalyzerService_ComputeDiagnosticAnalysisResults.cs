@@ -122,35 +122,42 @@ internal sealed partial class DiagnosticAnalyzerService
             {
                 var compilation = compilationWithAnalyzers?.Compilation;
 
-                foreach (var documentAnalyzer in ideAnalyzers)
+                var builders = new DiagnosticAnalysisResultBuilder[ideAnalyzers.Length];
+                for (var i = 0; i < builders.Length; i++)
+                    builders[i] = new DiagnosticAnalysisResultBuilder(project);
+
+                // Run all analyzers on a document before the next document. A language service keeps the semantic
+                // results of a limited number of documents. One pass over the project per analyzer computes them again.
+                foreach (var textDocument in project.AdditionalDocuments.Concat(project.Documents))
                 {
-                    var builder = new DiagnosticAnalysisResultBuilder(project);
+                    var tree = textDocument is Document document
+                        ? await document.GetSyntaxTreeAsync(cancellationToken).ConfigureAwait(false)
+                        : null;
 
-                    foreach (var textDocument in project.AdditionalDocuments.Concat(project.Documents))
+                    for (var i = 0; i < ideAnalyzers.Length; i++)
                     {
-                        var tree = textDocument is Document document
-                            ? await document.GetSyntaxTreeAsync(cancellationToken).ConfigureAwait(false)
-                            : null;
-                        var syntaxDiagnostics = await DocumentAnalysisExecutor.ComputeDocumentDiagnosticAnalyzerDiagnosticsAsync(documentAnalyzer, textDocument, AnalysisKind.Syntax, compilation, tree, cancellationToken).ConfigureAwait(false);
-                        var semanticDiagnostics = await DocumentAnalysisExecutor.ComputeDocumentDiagnosticAnalyzerDiagnosticsAsync(documentAnalyzer, textDocument, AnalysisKind.Semantic, compilation, tree, cancellationToken).ConfigureAwait(false);
+                        var syntaxDiagnostics = await DocumentAnalysisExecutor.ComputeDocumentDiagnosticAnalyzerDiagnosticsAsync(ideAnalyzers[i], textDocument, AnalysisKind.Syntax, compilation, tree, cancellationToken).ConfigureAwait(false);
+                        var semanticDiagnostics = await DocumentAnalysisExecutor.ComputeDocumentDiagnosticAnalyzerDiagnosticsAsync(ideAnalyzers[i], textDocument, AnalysisKind.Semantic, compilation, tree, cancellationToken).ConfigureAwait(false);
 
+                        // The builder is a mutable struct. Change it in the array, not in a copy.
                         if (tree != null)
                         {
-                            builder.AddSyntaxDiagnostics(tree, syntaxDiagnostics);
-                            builder.AddSemanticDiagnostics(tree, semanticDiagnostics);
+                            builders[i].AddSyntaxDiagnostics(tree, syntaxDiagnostics);
+                            builders[i].AddSemanticDiagnostics(tree, semanticDiagnostics);
                         }
                         else
                         {
-                            builder.AddExternalSyntaxDiagnostics(textDocument.Id, syntaxDiagnostics);
-                            builder.AddExternalSemanticDiagnostics(textDocument.Id, semanticDiagnostics);
+                            builders[i].AddExternalSyntaxDiagnostics(textDocument.Id, syntaxDiagnostics);
+                            builders[i].AddExternalSemanticDiagnostics(textDocument.Id, semanticDiagnostics);
                         }
                     }
-
-                    // merge the result to existing one.
-                    // there can be existing one from compiler driver with empty set. overwrite it with
-                    // ide one.
-                    result = result.SetItem(documentAnalyzer, DiagnosticAnalysisResult.CreateFromBuilder(builder));
                 }
+
+                // merge the result to existing one.
+                // there can be existing one from compiler driver with empty set. overwrite it with
+                // ide one.
+                for (var i = 0; i < ideAnalyzers.Length; i++)
+                    result = result.SetItem(ideAnalyzers[i], DiagnosticAnalysisResult.CreateFromBuilder(builders[i]));
 
                 return result;
             }
